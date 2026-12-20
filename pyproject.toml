@@ -1,0 +1,19 @@
+[project]
+name = "uptime-report"
+version = "1.0.0"
+description = "Ping and TCP-check hosts from a YAML inventory and write CSV/HTML uptime reports."
+requires-python = ">=3.10"
+dependencies = ["PyYAML>=6.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+uptime-report = "uptime_report.cli:main"
+
+[tool.setuptools]
+packages = ["uptime_report"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

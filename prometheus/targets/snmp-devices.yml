@@ -1,0 +1,10 @@
+# Managed network devices: polled over SNMP and pinged by blackbox_exporter.
+# Labels drive the Grafana "Data Center Overview" (site / row / rack / role).
+- targets: [dc1-wan-rtr01]
+  labels: {site: DC1, row: A, rack: A01, role: wan-router, model: ISR4451-X}
+- targets: [dc1-core-sw01]
+  labels: {site: DC1, row: A, rack: A01, role: core-switch, model: C9500-24Y4C}
+- targets: [dc1-r01-tor01]
+  labels: {site: DC1, row: B, rack: B01, role: tor-switch, model: C9300-48P}
+- targets: [dc1-r02-tor01]
+  labels: {site: DC1, row: B, rack: B02, role: tor-switch, model: C9300-48P}

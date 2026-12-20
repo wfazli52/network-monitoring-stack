@@ -1,0 +1,173 @@
+# Unit tests for the alert rules. Run with:
+#   promtool test rules prometheus/tests/network-alerts.test.yml
+rule_files:
+  - ../rules/network-alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  # ---------------------------------------------------------------- ping
+  - name: unreachable device pages after 2 minutes; healthy device stays quiet
+    interval: 15s
+    input_series:
+      - series: 'probe_success{job="blackbox_icmp", instance="dc1-r03-pdu01", device="dc1-r03-pdu01", rack="B03", role="pdu"}'
+        values: "0x20"
+      - series: 'probe_success{job="blackbox_icmp", instance="dc1-core-sw01", device="dc1-core-sw01", rack="A01", role="core-switch"}'
+        values: "1x20"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: DeviceUnreachable
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: DeviceUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: noc
+              job: blackbox_icmp
+              instance: dc1-r03-pdu01
+              device: dc1-r03-pdu01
+              rack: B03
+              role: pdu
+            exp_annotations:
+              summary: "dc1-r03-pdu01 is not answering ping"
+              description: "ICMP probes to dc1-r03-pdu01 (rack B03, role pdu) have failed for more than 2 minutes."
+              runbook_url: docs/runbooks/device-unreachable.md
+
+  - name: high latency on the WAN edge
+    interval: 15s
+    input_series:
+      - series: 'probe_icmp_duration_seconds{job="blackbox_icmp", instance="dc1-wan-rtr01", device="dc1-wan-rtr01", phase="rtt"}'
+        values: "0.08x60"
+      - series: 'probe_icmp_duration_seconds{job="blackbox_icmp", instance="dc1-core-sw01", device="dc1-core-sw01", phase="rtt"}'
+        values: "0.0004x60"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HighLatency
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: HighLatency
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: noc
+              job: blackbox_icmp
+              instance: dc1-wan-rtr01
+              device: dc1-wan-rtr01
+              phase: rtt
+            exp_annotations:
+              summary: "dc1-wan-rtr01 round-trip time is 80ms"
+              description: "Average ICMP RTT to dc1-wan-rtr01 has been above 50 ms for 5 minutes."
+              runbook_url: docs/runbooks/high-latency.md
+
+  # ---------------------------------------------------------- interfaces
+  - name: uplink down is critical, server port down is warning, admin-down is ignored
+    interval: 30s
+    input_series:
+      # WAN backup circuit: admin up, oper down -> critical
+      - series: 'ifOperStatus{job="snmp", instance="dc1-wan-rtr01", device="dc1-wan-rtr01", ifIndex="3", ifName="Gi0/0/2", ifAlias="WAN: ISP-B backup circuit"}'
+        values: "2x20"
+      - series: 'ifAdminStatus{job="snmp", instance="dc1-wan-rtr01", device="dc1-wan-rtr01", ifIndex="3", ifName="Gi0/0/2", ifAlias="WAN: ISP-B backup circuit"}'
+        values: "1x20"
+      # Server port: admin up, oper down -> warning
+      - series: 'ifOperStatus{job="snmp", instance="dc1-r01-tor01", device="dc1-r01-tor01", ifIndex="2", ifName="Gi1/0/2", ifAlias="srv: esx-b01-02 vmnic0"}'
+        values: "2x20"
+      - series: 'ifAdminStatus{job="snmp", instance="dc1-r01-tor01", device="dc1-r01-tor01", ifIndex="2", ifName="Gi1/0/2", ifAlias="srv: esx-b01-02 vmnic0"}'
+        values: "1x20"
+      # Unused port shut down on purpose: admin down -> no alert
+      - series: 'ifOperStatus{job="snmp", instance="dc1-wan-rtr01", device="dc1-wan-rtr01", ifIndex="4", ifName="Gi0/0/3", ifAlias="unused"}'
+        values: "2x20"
+      - series: 'ifAdminStatus{job="snmp", instance="dc1-wan-rtr01", device="dc1-wan-rtr01", ifIndex="4", ifName="Gi0/0/3", ifAlias="unused"}'
+        values: "2x20"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: InterfaceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: network
+              job: snmp
+              instance: dc1-wan-rtr01
+              device: dc1-wan-rtr01
+              ifIndex: "3"
+              ifName: Gi0/0/2
+              ifAlias: "WAN: ISP-B backup circuit"
+            exp_annotations:
+              summary: "Uplink Gi0/0/2 on dc1-wan-rtr01 is down"
+              description: 'dc1-wan-rtr01 Gi0/0/2 ("WAN: ISP-B backup circuit") is administratively up but operationally down (ifOperStatus=2).'
+              runbook_url: docs/runbooks/interface-down.md
+      - eval_time: 6m
+        alertname: InterfaceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: network
+              job: snmp
+              instance: dc1-wan-rtr01
+              device: dc1-wan-rtr01
+              ifIndex: "3"
+              ifName: Gi0/0/2
+              ifAlias: "WAN: ISP-B backup circuit"
+            exp_annotations:
+              summary: "Uplink Gi0/0/2 on dc1-wan-rtr01 is down"
+              description: 'dc1-wan-rtr01 Gi0/0/2 ("WAN: ISP-B backup circuit") is administratively up but operationally down (ifOperStatus=2).'
+              runbook_url: docs/runbooks/interface-down.md
+          - exp_labels:
+              severity: warning
+              team: network
+              job: snmp
+              instance: dc1-r01-tor01
+              device: dc1-r01-tor01
+              ifIndex: "2"
+              ifName: Gi1/0/2
+              ifAlias: "srv: esx-b01-02 vmnic0"
+            exp_annotations:
+              summary: "Gi1/0/2 on dc1-r01-tor01 is down"
+              description: 'dc1-r01-tor01 Gi1/0/2 ("srv: esx-b01-02 vmnic0") is administratively up but operationally down (ifOperStatus=2).'
+              runbook_url: docs/runbooks/interface-down.md
+
+  - name: CRC errors on more than 1% of packets
+    interval: 15s
+    input_series:
+      # 2 errors/s against 98 + 100 packets/s = 1.01% errored
+      - series: 'ifInErrors{job="snmp", instance="dc1-r01-tor01", device="dc1-r01-tor01", ifIndex="3", ifName="Gi1/0/3", ifAlias="srv: backup-b01-01 eth0"}'
+        values: "0+30x60"
+      - series: 'ifOutErrors{job="snmp", instance="dc1-r01-tor01", device="dc1-r01-tor01", ifIndex="3", ifName="Gi1/0/3", ifAlias="srv: backup-b01-01 eth0"}'
+        values: "0x60"
+      - series: 'ifHCInUcastPkts{job="snmp", instance="dc1-r01-tor01", device="dc1-r01-tor01", ifIndex="3", ifName="Gi1/0/3", ifAlias="srv: backup-b01-01 eth0"}'
+        values: "0+1470x60"
+      - series: 'ifHCOutUcastPkts{job="snmp", instance="dc1-r01-tor01", device="dc1-r01-tor01", ifIndex="3", ifName="Gi1/0/3", ifAlias="srv: backup-b01-01 eth0"}'
+        values: "0+1500x60"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: InterfaceHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: network
+              job: snmp
+              instance: dc1-r01-tor01
+              device: dc1-r01-tor01
+              ifIndex: "3"
+              ifName: Gi1/0/3
+              ifAlias: "srv: backup-b01-01 eth0"
+            exp_annotations:
+              summary: "Gi1/0/3 on dc1-r01-tor01: 1.01% of packets errored"
+              description: 'More than 1% of packets on dc1-r01-tor01 Gi1/0/3 ("srv: backup-b01-01 eth0") have CRC/framing errors. This usually means a bad cable, optic or patch panel port.'
+              runbook_url: docs/runbooks/interface-high-error-rate.md
+
+  - name: clean interface does not alert
+    interval: 15s
+    input_series:
+      - series: 'ifInErrors{job="snmp", instance="dc1-core-sw01", device="dc1-core-sw01", ifIndex="2", ifName="Te1/0/2", ifAlias="Downlink"}'
+        values: "0x60"
+      - series: 'ifOutErrors{job="snmp", instance="dc1-core-sw01", device="dc1-core-sw01", ifIndex="2", ifName="Te1/0/2", ifAlias="Downlink"}'
+        values: "0x60"
+      - series: 'ifHCInUcastPkts{job="snmp", instance="dc1-core-sw01", device="dc1-core-sw01", ifIndex="2", ifName="Te1/0/2", ifAlias="Downlink"}'
+        values: "0+50000x60"
+      - series: 'ifHCOutUcastPkts{job="snmp", instance="dc1-core-sw01", device="dc1-core-sw01", ifIndex="2", ifName="Te1/0/2", ifAlias="Downlink"}'
+        values: "0+40000x60"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: InterfaceHighErrorRate
+        exp_alerts: []

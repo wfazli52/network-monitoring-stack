@@ -1,0 +1,6 @@
+# HTTP(S) health endpoints (blackbox http_2xx module).
+- targets:
+    - http://grafana:3000/api/health
+    - http://prometheus:9090/-/healthy
+    - http://alertmanager:9093/-/healthy
+  labels: {site: DC1, role: monitoring}

@@ -1,0 +1,125 @@
+# Network monitoring stack: Prometheus + Grafana + Alertmanager + snmp_exporter +
+# blackbox_exporter, polling four simulated Cisco devices (snmpsim).
+#
+#   docker compose up -d --build
+#   Grafana      http://localhost:3000   (admin / see .env, default "admin")
+#   Prometheus   http://localhost:9090
+#   Alertmanager http://localhost:9093
+
+name: netmon
+
+x-simdevice: &simdevice
+  build: ./snmpsim
+  image: netmon/snmpsim-device:local
+  restart: unless-stopped
+  # NET_ADMIN lets the entrypoint add tc/netem impairment (latency, loss) when NETEM is set.
+  cap_add: [NET_ADMIN]
+  networks: [dcnet]
+  healthcheck:
+    test: ["CMD", "python", "/usr/local/bin/snmp-healthcheck.py"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 20s
+
+services:
+  # ---------------------------------------------------------------- devices
+  dc1-wan-rtr01:
+    <<: *simdevice
+    hostname: dc1-wan-rtr01
+    volumes: ["./snmpsim/data/dc1-wan-rtr01:/data:ro"]
+    environment:
+      # The WAN edge sits behind a lossy, high-latency link so the latency and
+      # packet-loss alerts have something to fire on. Remove to make it healthy.
+      NETEM: "delay 70ms 15ms loss 10%"
+
+  dc1-core-sw01:
+    <<: *simdevice
+    hostname: dc1-core-sw01
+    volumes: ["./snmpsim/data/dc1-core-sw01:/data:ro"]
+
+  dc1-r01-tor01:
+    <<: *simdevice
+    hostname: dc1-r01-tor01
+    volumes: ["./snmpsim/data/dc1-r01-tor01:/data:ro"]
+
+  dc1-r02-tor01:
+    <<: *simdevice
+    hostname: dc1-r02-tor01
+    volumes: ["./snmpsim/data/dc1-r02-tor01:/data:ro"]
+
+  # --------------------------------------------------------------- exporters
+  snmp-exporter:
+    image: prom/snmp-exporter:v0.31.0
+    restart: unless-stopped
+    command: ["--config.file=/etc/snmp_exporter/snmp.yml"]
+    volumes: ["./snmp_exporter/snmp.yml:/etc/snmp_exporter/snmp.yml:ro"]
+    networks: [dcnet]
+    ports: ["127.0.0.1:9116:9116"]
+
+  blackbox-exporter:
+    image: prom/blackbox-exporter:v0.30.0
+    restart: unless-stopped
+    command: ["--config.file=/etc/blackbox_exporter/blackbox.yml"]
+    volumes: ["./blackbox/blackbox.yml:/etc/blackbox_exporter/blackbox.yml:ro"]
+    # ICMP probes need raw sockets (or the unprivileged ping group range).
+    cap_add: [NET_RAW]
+    sysctls:
+      net.ipv4.ping_group_range: "0 2147483647"
+    networks: [dcnet]
+    ports: ["127.0.0.1:9115:9115"]
+
+  # ------------------------------------------------------------ core services
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    networks: [dcnet]
+    ports: ["127.0.0.1:9090:9090"]
+    depends_on: [snmp-exporter, blackbox-exporter, alertmanager]
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    networks: [dcnet]
+    ports: ["127.0.0.1:9093:9093"]
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/dc-overview.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    networks: [dcnet]
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [prometheus]
+
+networks:
+  dcnet:
+    name: netmon-dcnet
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:

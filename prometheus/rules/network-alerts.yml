@@ -1,0 +1,256 @@
+# Alerting rules for the DC1 network. Every alert carries:
+#   severity:   critical (page now) | warning (fix this shift) | info (FYI)
+#   team:       who owns the first response
+#   runbook_url: docs/runbooks/<alert>.md in this repository
+groups:
+  # ======================================================================
+  - name: network-device-health
+    rules:
+      - alert: DeviceUnreachable
+        expr: probe_success{job="blackbox_icmp"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: noc
+        annotations:
+          summary: "{{ $labels.device }} is not answering ping"
+          description: >-
+            ICMP probes to {{ $labels.device }} (rack {{ $labels.rack }}, role {{ $labels.role }})
+            have failed for more than 2 minutes.
+          runbook_url: docs/runbooks/device-unreachable.md
+
+      - alert: SNMPPollingFailed
+        expr: up{job="snmp"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          team: network
+        annotations:
+          summary: "SNMP polling of {{ $labels.device }} is failing"
+          description: >-
+            snmp_exporter could not walk {{ $labels.device }} for 5 minutes. Interface and
+            health metrics for this device are stale.
+          runbook_url: docs/runbooks/snmp-polling-failed.md
+
+      - alert: DeviceRebooted
+        expr: sysUpTime{job="snmp"} / 100 < 900
+        labels:
+          severity: warning
+          team: network
+        annotations:
+          summary: "{{ $labels.device }} restarted {{ $value | humanizeDuration }} ago"
+          description: >-
+            sysUpTime on {{ $labels.device }} is under 15 minutes, so the device (or its SNMP
+            agent) has restarted. Confirm whether this was planned.
+          runbook_url: docs/runbooks/device-rebooted.md
+
+      - alert: DeviceHighCPU
+        expr: cpmCPUTotal5minRev{job="snmp"} > 80
+        for: 10m
+        labels:
+          severity: warning
+          team: network
+        annotations:
+          summary: "{{ $labels.device }} CPU at {{ $value }}%"
+          description: "The 5-minute CPU average on {{ $labels.device }} has been above 80% for 10 minutes."
+          runbook_url: docs/runbooks/device-high-cpu.md
+
+      - alert: DeviceLowMemory
+        expr: |
+          cpmCPUMemoryFree{job="snmp"}
+            / (cpmCPUMemoryFree{job="snmp"} + cpmCPUMemoryUsed{job="snmp"}) < 0.10
+        for: 10m
+        labels:
+          severity: warning
+          team: network
+        annotations:
+          summary: "{{ $labels.device }} has less than 10% free memory"
+          description: "Free memory on {{ $labels.device }} is {{ $value | humanizePercentage }} of total."
+          runbook_url: docs/runbooks/device-low-memory.md
+
+      - alert: DeviceHighTemperature
+        expr: ciscoEnvMonTemperatureStatusValue{job="snmp"} > 55
+        for: 5m
+        labels:
+          severity: critical
+          team: dc-ops
+        annotations:
+          summary: "{{ $labels.device }} {{ $labels.ciscoEnvMonTemperatureStatusDescr }} at {{ $value }}°C"
+          description: >-
+            Temperature sensor "{{ $labels.ciscoEnvMonTemperatureStatusDescr }}" on {{ $labels.device }}
+            (rack {{ $labels.rack }}) has read above 55°C for 5 minutes. Check cooling in the rack.
+          runbook_url: docs/runbooks/device-high-temperature.md
+
+  # ======================================================================
+  - name: network-interfaces
+    rules:
+      # Admin-up but oper-down. Uplinks and WAN circuits page; server ports do not.
+      - alert: InterfaceDown
+        expr: |
+          ifOperStatus{job="snmp", ifAlias=~"(?i)(uplink|wan).*"} != 1
+            and on (instance, ifIndex) ifAdminStatus{job="snmp"} == 1
+        for: 2m
+        labels:
+          severity: critical
+          team: network
+        annotations:
+          summary: "Uplink {{ $labels.ifName }} on {{ $labels.device }} is down"
+          description: >-
+            {{ $labels.device }} {{ $labels.ifName }} ("{{ $labels.ifAlias }}") is administratively up
+            but operationally down (ifOperStatus={{ $value }}).
+          runbook_url: docs/runbooks/interface-down.md
+
+      - alert: InterfaceDown
+        expr: |
+          ifOperStatus{job="snmp", ifAlias!~"(?i)(uplink|wan).*"} != 1
+            and on (instance, ifIndex) ifAdminStatus{job="snmp"} == 1
+        for: 5m
+        labels:
+          severity: warning
+          team: network
+        annotations:
+          summary: "{{ $labels.ifName }} on {{ $labels.device }} is down"
+          description: >-
+            {{ $labels.device }} {{ $labels.ifName }} ("{{ $labels.ifAlias }}") is administratively up
+            but operationally down (ifOperStatus={{ $value }}).
+          runbook_url: docs/runbooks/interface-down.md
+
+      - alert: InterfaceFlapping
+        expr: changes(ifOperStatus{job="snmp"}[15m]) > 4
+        labels:
+          severity: warning
+          team: network
+        annotations:
+          summary: "{{ $labels.ifName }} on {{ $labels.device }} is flapping"
+          description: "{{ $labels.ifName }} changed state {{ $value }} times in 15 minutes."
+          runbook_url: docs/runbooks/interface-flapping.md
+
+      - alert: InterfaceHighErrorRate
+        expr: |
+          (
+            rate(ifInErrors{job="snmp"}[5m]) + rate(ifOutErrors{job="snmp"}[5m])
+          )
+          /
+          clamp_min(
+            rate(ifHCInUcastPkts{job="snmp"}[5m]) + rate(ifHCOutUcastPkts{job="snmp"}[5m]),
+            1
+          ) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+          team: network
+        annotations:
+          summary: "{{ $labels.ifName }} on {{ $labels.device }}: {{ $value | humanizePercentage }} of packets errored"
+          description: >-
+            More than 1% of packets on {{ $labels.device }} {{ $labels.ifName }} ("{{ $labels.ifAlias }}")
+            have CRC/framing errors. This usually means a bad cable, optic or patch panel port.
+          runbook_url: docs/runbooks/interface-high-error-rate.md
+
+      - alert: InterfaceHighDiscardRate
+        expr: |
+          (
+            rate(ifInDiscards{job="snmp"}[5m]) + rate(ifOutDiscards{job="snmp"}[5m])
+          )
+          /
+          clamp_min(
+            rate(ifHCInUcastPkts{job="snmp"}[5m]) + rate(ifHCOutUcastPkts{job="snmp"}[5m]),
+            1
+          ) > 0.005
+        for: 10m
+        labels:
+          severity: warning
+          team: network
+        annotations:
+          summary: "{{ $labels.ifName }} on {{ $labels.device }} is dropping {{ $value | humanizePercentage }} of packets"
+          description: "Discards without errors on {{ $labels.device }} {{ $labels.ifName }} point to congestion or buffer exhaustion."
+          runbook_url: docs/runbooks/interface-high-discard-rate.md
+
+      - alert: InterfaceHighUtilization
+        expr: |
+          max by (instance, device, site, rack, role, ifIndex, ifName, ifAlias) (
+            label_replace(rate(ifHCInOctets{job="snmp"}[5m]),  "direction", "in",  "", "")
+              or
+            label_replace(rate(ifHCOutOctets{job="snmp"}[5m]), "direction", "out", "", "")
+          ) * 8
+          / on (instance, ifIndex)
+          (ifHighSpeed{job="snmp"} * 1e6 > 0)
+          > 0.90
+        for: 15m
+        labels:
+          severity: warning
+          team: network
+        annotations:
+          summary: "{{ $labels.ifName }} on {{ $labels.device }} at {{ $value | humanizePercentage }} utilisation"
+          description: "{{ $labels.device }} {{ $labels.ifName }} ({{ $labels.ifAlias }}) has run above 90% of line rate for 15 minutes."
+          runbook_url: docs/runbooks/interface-high-utilization.md
+
+  # ======================================================================
+  - name: network-reachability
+    rules:
+      - alert: HighLatency
+        expr: avg_over_time(probe_icmp_duration_seconds{job="blackbox_icmp", phase="rtt"}[5m]) > 0.050
+        for: 5m
+        labels:
+          severity: warning
+          team: noc
+        annotations:
+          summary: "{{ $labels.device }} round-trip time is {{ $value | humanizeDuration }}"
+          description: "Average ICMP RTT to {{ $labels.device }} has been above 50 ms for 5 minutes."
+          runbook_url: docs/runbooks/high-latency.md
+
+      - alert: PacketLoss
+        expr: 1 - avg_over_time(probe_success{job="blackbox_icmp"}[15m]) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          team: noc
+        annotations:
+          summary: "{{ $labels.device }} is losing {{ $value | humanizePercentage }} of pings"
+          description: "More than 5% of ICMP probes to {{ $labels.device }} failed over the last 15 minutes."
+          runbook_url: docs/runbooks/packet-loss.md
+
+      - alert: HTTPEndpointDown
+        expr: probe_success{job="blackbox_http"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: noc
+        annotations:
+          summary: "HTTP check failing for {{ $labels.instance }}"
+          description: "blackbox_exporter could not get a 2xx response from {{ $labels.instance }} for 2 minutes."
+          runbook_url: docs/runbooks/http-endpoint-down.md
+
+      - alert: TCPServiceDown
+        expr: probe_success{job="blackbox_tcp"} == 0
+        for: 2m
+        labels:
+          severity: warning
+          team: noc
+        annotations:
+          summary: "TCP connect to {{ $labels.instance }} failing"
+          description: "blackbox_exporter could not open a TCP connection to {{ $labels.instance }} for 2 minutes."
+          runbook_url: docs/runbooks/tcp-service-down.md
+
+  # ======================================================================
+  - name: monitoring-stack
+    rules:
+      - alert: MonitoringTargetDown
+        expr: up{job=~"prometheus|alertmanager|snmp_exporter|blackbox_exporter|grafana"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: noc
+        annotations:
+          summary: "Monitoring component {{ $labels.job }} is down"
+          description: "Prometheus cannot scrape {{ $labels.job }} at {{ $labels.instance }}. Alerts and dashboards that depend on it are blind."
+          runbook_url: docs/runbooks/monitoring-target-down.md
+
+      - alert: PrometheusRuleFailures
+        expr: increase(prometheus_rule_evaluation_failures_total[10m]) > 0
+        labels:
+          severity: warning
+          team: noc
+        annotations:
+          summary: "Prometheus rule group {{ $labels.rule_group }} is failing to evaluate"
+          description: "{{ $value }} rule evaluation failures in the last 10 minutes. Some alerts may not fire."
+          runbook_url: docs/runbooks/prometheus-rule-failures.md

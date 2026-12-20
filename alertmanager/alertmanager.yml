@@ -1,0 +1,59 @@
+# Alertmanager: groups, de-duplicates and routes alerts from Prometheus.
+#
+# The receivers below have no outbound integrations so the lab runs offline;
+# alerts are visible at http://localhost:9093 and in Grafana. To send them
+# somewhere real, uncomment one of the example configs (email, Slack, webhook).
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: noc-default
+  group_by: [alertname, site, device]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # Critical alerts page the on-call engineer and repeat hourly until fixed.
+    - matchers: ['severity="critical"']
+      receiver: noc-oncall-page
+      repeat_interval: 1h
+      continue: true
+    # Physical/environmental problems go to the DC operations (hands-on) team.
+    - matchers: ['team="dc-ops"']
+      receiver: dc-ops-ticket
+    # Everything owned by the network team becomes a ticket.
+    - matchers: ['team="network"']
+      receiver: network-ticket
+
+inhibit_rules:
+  # If a device does not answer ping, do not also alert on its symptoms.
+  - source_matchers: ['alertname="DeviceUnreachable"']
+    target_matchers:
+      - alertname=~"SNMPPollingFailed|InterfaceDown|InterfaceFlapping|HighLatency|PacketLoss"
+    equal: [device]
+  # A critical alert on a device silences warnings for the same device/interface.
+  - source_matchers: ['severity="critical"']
+    target_matchers: ['severity="warning"']
+    equal: [alertname, device, ifIndex]
+
+receivers:
+  - name: noc-default
+  - name: noc-oncall-page
+    # webhook_configs:
+    #   - url: http://pager-gateway.example.net/alertmanager
+    #     send_resolved: true
+  - name: network-ticket
+    # email_configs:
+    #   - to: network-team@example.net
+    #     from: alertmanager@example.net
+    #     smarthost: smtp.example.net:587
+    #     auth_username: alertmanager@example.net
+    #     auth_password_file: /etc/alertmanager/secrets/smtp_password
+    #     send_resolved: true
+  - name: dc-ops-ticket
+    # slack_configs:
+    #   - api_url_file: /etc/alertmanager/secrets/slack_webhook
+    #     channel: "#dc-ops"
+    #     title: '{{ .CommonAnnotations.summary }}'
+    #     text: '{{ .CommonAnnotations.description }}  Runbook: {{ .CommonAnnotations.runbook_url }}'
+    #     send_resolved: true

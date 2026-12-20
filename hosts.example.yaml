@@ -1,0 +1,41 @@
+# Host inventory for the uptime_report utility.
+#   python -m uptime_report --hosts hosts.example.yaml
+#
+# defaults apply to every host unless the host overrides them.
+defaults:
+  timeout: 2        # seconds per check
+  ping: true        # ICMP echo via the system ping command
+
+hosts:
+  # Monitoring stack (works once `docker compose up` is running)
+  - name: grafana
+    address: 127.0.0.1
+    group: monitoring
+    ping: false
+    tcp: [3000]
+  - name: prometheus
+    address: 127.0.0.1
+    group: monitoring
+    ping: false
+    tcp: [9090]
+  - name: alertmanager
+    address: 127.0.0.1
+    group: monitoring
+    ping: false
+    tcp: [9093]
+
+  # Your own gateway / lab gear: change the addresses to match your network
+  - name: home-gateway
+    address: 192.168.1.1
+    group: lan
+    tcp: [80, 443]
+
+  # Upstream / internet reachability
+  - name: cloudflare-dns
+    address: 1.1.1.1
+    group: internet
+    tcp: [53, 443]
+  - name: google-dns
+    address: 8.8.8.8
+    group: internet
+    tcp: [53]

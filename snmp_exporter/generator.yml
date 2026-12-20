@@ -1,0 +1,51 @@
+# Input for the snmp_exporter generator (https://github.com/prometheus/snmp_exporter/tree/main/generator).
+# snmp.yml in this folder is a hand-trimmed equivalent of what this produces. Use the generator
+# when you move from the simulator to real hardware and want the full MIB coverage:
+#
+#   docker run --rm -v "$PWD:/opt" prom/snmp-generator generate -m /opt/mibs -g /opt/generator.yml -o /opt/snmp.yml
+#
+auths:
+  dc_public_v2:
+    version: 2
+    community: public   # change this; never leave "public" on production gear
+
+modules:
+  cisco_dc:
+    walk:
+      - sysDescr
+      - sysUpTime
+      - sysName
+      - sysLocation
+      - ifDescr
+      - ifAdminStatus
+      - ifOperStatus
+      - ifInDiscards
+      - ifInErrors
+      - ifOutDiscards
+      - ifOutErrors
+      - ifName
+      - ifHCInOctets
+      - ifHCInUcastPkts
+      - ifHCOutOctets
+      - ifHCOutUcastPkts
+      - ifHighSpeed
+      - ifAlias
+      - cpmCPUTotal5minRev
+      - cpmCPUMemoryUsed
+      - cpmCPUMemoryFree
+      - ciscoEnvMonTemperatureStatusValue
+      - ciscoEnvMonTemperatureState
+    lookups:
+      - source_indexes: [ifIndex]
+        lookup: ifName
+      - source_indexes: [ifIndex]
+        lookup: ifDescr
+      - source_indexes: [ifIndex]
+        lookup: ifAlias
+      - source_indexes: [ciscoEnvMonTemperatureStatusIndex]
+        lookup: ciscoEnvMonTemperatureStatusDescr
+    overrides:
+      ifName: {ignore: true}
+      ifDescr: {ignore: true}
+      ifAlias: {ignore: true}
+      ciscoEnvMonTemperatureStatusDescr: {ignore: true}

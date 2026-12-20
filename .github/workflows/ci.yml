@@ -1,0 +1,65 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  python-and-config-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -v
+
+  validate-configs:
+    # The official tools validate their own config files.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: promtool check config + rules
+        run: |
+          docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+            prom/prometheus:v3.17.0 check config /etc/prometheus/prometheus.yml
+      - name: promtool test rules (alert unit tests)
+        run: |
+          docker run --rm -v "$PWD/prometheus:/etc/prometheus:ro" -w /etc/prometheus/tests --entrypoint promtool \
+            prom/prometheus:v3.17.0 test rules network-alerts.test.yml
+      - name: amtool check-config
+        run: |
+          docker run --rm -v "$PWD/alertmanager:/etc/alertmanager:ro" --entrypoint amtool \
+            prom/alertmanager:v0.35.1 check-config /etc/alertmanager/alertmanager.yml
+      - name: blackbox_exporter --config.check
+        run: |
+          docker run --rm -v "$PWD/blackbox:/config:ro" \
+            prom/blackbox-exporter:v0.30.0 --config.file=/config/blackbox.yml --config.check
+      - name: snmp_exporter --dry-run
+        run: |
+          docker run --rm -v "$PWD/snmp_exporter:/config:ro" \
+            prom/snmp-exporter:v0.31.0 --config.file=/config/snmp.yml --dry-run
+      - name: docker compose config
+        run: docker compose config --quiet
+
+  stack-smoke-test:
+    needs: [python-and-config-tests, validate-configs]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start the stack
+        run: docker compose up -d --build
+      - name: Smoke test (services, SNMP polling, probes, dashboards)
+        run: python scripts/smoke_test.py --wait 240
+      - name: Demo alerts fire
+        run: sleep 150 && python scripts/smoke_test.py --wait 180 --expect-demo-alerts
+      - name: Logs on failure
+        if: failure()
+        run: docker compose ps && docker compose logs --tail 80
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

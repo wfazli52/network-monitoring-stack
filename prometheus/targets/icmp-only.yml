@@ -1,0 +1,5 @@
+# Devices that are only ping-monitored.
+# dc1-r03-pdu01 uses 192.0.2.10 (RFC 5737 TEST-NET-1, never routed), so it is a
+# permanent, deliberate "device unreachable" fault for demos. Remove it in real use.
+- targets: [192.0.2.10]
+  labels: {device: dc1-r03-pdu01, site: DC1, row: B, rack: B03, role: pdu, model: AP8853}

@@ -1,0 +1,6 @@
+# TCP reachability checks (blackbox tcp_connect module).
+- targets: ["snmp-exporter:9116", "blackbox-exporter:9115"]
+  labels: {site: DC1, role: monitoring}
+# Upstream DNS resolvers over TCP/53: tests that the DC can reach the internet.
+- targets: ["1.1.1.1:53", "8.8.8.8:53"]
+  labels: {site: DC1, role: upstream-dns}
